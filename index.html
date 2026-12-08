@@ -13,7 +13,7 @@
 <div class="notice">Dados fictícios. As ações abaixo são simulações nesta página e não são enviadas ao banco. Login e integração Supabase pendentes.</div>
 <main><div class="top"><div><div class="eyebrow">Centro do torneio</div><h1>Dentro e fora da quadra.</h1><p class="muted">Equipes, programação e súmulas em um só lugar.</p></div><button id="reset">Reiniciar simulação</button></div>
 <nav aria-label="Seções"><button data-page="overview" class="active">Visão geral</button><button data-page="teams">Equipes</button><button data-page="schedule">Agenda e quadras</button><button data-page="bracket">Chaves</button><button data-page="sheets">Súmulas</button><button data-page="rules">Regras</button></nav>
-<div id="content"></div><p class="foot">Pré-Veteranos · POC 0.2 — Perfis baseados nos regulamentos de 2026. Resultados, nomes e horários desta demonstração são fictícios.</p></main>
+<div id="content"></div><p class="foot">Pré-Veteranos · POC 0.3 — Perfis baseados nos regulamentos de 2026. Resultados, nomes e horários desta demonstração são fictícios.</p></main>
 <dialog id="dialog"><div class="dialog-head"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Fechar">Fechar</button></div><div id="dialogBody"></div></dialog>
 <script>
 'use strict';
@@ -98,5 +98,79 @@ document.addEventListener('change',e=>{
  if(e.target.id==='scheduleMode'){scheduleMode=e.target.value;render();}
 });
 render();
+/* Availability is a UI aid; production must enforce the same rules on the server. */
+const lineupRules={uniquePlayerPerMatch:true,uniquePairPerTournament:true};
+const previousPairs={sakura:[],fuji:[]};
+function pairKey(ids){return [...ids].sort().join('|');}
+function availablePlayers(roster,slots,index,position,history,rules){
+ const own=slots[index].players[position],partner=slots[index].players[1-position];
+ const used=new Set(slots.flatMap((slot,i)=>slot.wo?[]:slot.players.filter((id,j)=>id&&(i!==index||j!==position))));
+ const played=new Set(history.map(pairKey));
+ return roster.filter(p=>{
+  if(rules.uniquePlayerPerMatch&&used.has(p.id))return false;
+  if(p.id===partner)return false;
+  if(rules.uniquePairPerTournament&&partner&&played.has(pairKey([p.id,partner])))return false;
+  return true;
+ });
+}
+function formSlots(form){return [0,1,2].map(i=>({wo:form.elements['wo'+i].checked,players:[form.elements['p'+i+'0'].value,form.elements['p'+i+'1'].value]}));}
+function formHistory(form){
+ const history=previousPairs[form.dataset.team]||[];
+ return form.querySelector('[name="demoHistory"]')?.checked?[...history,[form.dataset.team+'-0',form.dataset.team+'-1']]:history;
+}
+function refreshPlayerChoices(form,changed){
+ const team=form.dataset.team,roster=players(team),history=formHistory(form);
+ let slots=formSlots(form),message='';
+ // Preserve the selection just made; clear its partner only when the partnership is forbidden.
+ if(changed&&/^p[0-2][01]$/.test(changed.name)){
+  const i=Number(changed.name[1]),j=Number(changed.name[2]),other=1-j;
+  if(slots[i].players.every(Boolean)&&lineupRules.uniquePairPerTournament&&history.some(pair=>pairKey(pair)===pairKey(slots[i].players))){
+   form.elements['p'+i+other].value='';slots=formSlots(form);message='A parceria já foi utilizada. Escolha outro parceiro.';
+  }
+ }
+ // Revalidate after enabling a WO position or changing demo history.
+ const seen=new Set();
+ slots.forEach((slot,i)=>{
+  if(slot.wo)return;
+  slot.players.forEach((id,j)=>{
+   if(id&&lineupRules.uniquePlayerPerMatch&&seen.has(id)){form.elements['p'+i+j].value='';message='Uma seleção foi liberada para evitar jogador repetido.';}
+   else if(id)seen.add(id);
+  });
+  const a=form.elements['p'+i+'0'].value,b=form.elements['p'+i+'1'].value;
+  if(a&&b&&lineupRules.uniquePairPerTournament&&history.some(pair=>pairKey(pair)===pairKey([a,b]))){form.elements['p'+i+'1'].value='';message='Parceria anterior identificada. Escolha outro parceiro.';}
+ });
+ slots=formSlots(form);
+ slots.forEach((slot,i)=>{
+  [0,1].forEach(j=>{
+   const select=form.elements['p'+i+j],selected=select.value;
+   const candidates=slot.wo?roster:availablePlayers(roster,slots,i,j,history,lineupRules);
+   select.innerHTML='<option value="">'+(slot.wo?'Posição com WO':candidates.length?'Selecionar · '+candidates.length+' disponíveis':'Nenhum jogador disponível')+'</option>'+candidates.map(p=>'<option value="'+p.id+'" '+(p.id===selected?'selected':'')+'>'+esc(p.name)+'</option>').join('');
+   select.disabled=slot.wo;
+  });
+  form.elements['reason'+i].disabled=!slot.wo;
+ });
+ const count=slots.filter(s=>!s.wo).flatMap(s=>s.players).filter(Boolean).length;
+ form.querySelector('#availabilitySummary').textContent=count+' de '+slots.filter(s=>!s.wo).length*2+' posições preenchidas. '+(message||'As listas mostram apenas jogadores elegíveis para cada posição.');
+ const alert=form.querySelector('#formError');alert.textContent='';alert.className='';
+}
+const editWithOriginalForm=edit;
+edit=function(team){
+ editWithOriginalForm(team);
+ const form=$('#sheetForm');
+ form.insertAdjacentHTML('afterbegin','<div class="success" id="availabilitySummary" role="status" aria-live="polite"></div><p class="tiny muted">Cada jogador participa uma vez por confronto. Ao escolher o parceiro, duplas já utilizadas nesta edição são excluídas. Troque uma seleção escolhendo a opção inicial.</p><details style="margin-bottom:16px"><summary>Histórico fictício para testar o filtro</summary><label class="check"><input type="checkbox" name="demoHistory">Simular que Jogadora 1 e Jogadora 2 já formaram dupla</label><p class="tiny muted">Teste local desta janela. O histórico real será carregado do banco após a integração.</p></details>');
+ refreshPlayerChoices(form);
+};
+document.addEventListener('change',e=>{
+ const form=e.target.closest('#sheetForm');
+ if(form&&(/^(p[0-2][01]|wo[0-2]|demoHistory)$/.test(e.target.name)))refreshPlayerChoices(form,e.target);
+});
+document.addEventListener('submit',e=>{
+ if(e.target.id!=='sheetForm')return;
+ const history=formHistory(e.target);
+ if(lineupRules.uniquePairPerTournament&&formSlots(e.target).some(s=>!s.wo&&s.players.every(Boolean)&&history.some(p=>pairKey(p)===pairKey(s.players)))){
+  e.preventDefault();e.stopImmediatePropagation();
+  $('#formError').className='error';$('#formError').textContent='Esta parceria já foi utilizada na edição. Escolha outro parceiro.';
+ }
+},true);
 </script></body></html>
 
